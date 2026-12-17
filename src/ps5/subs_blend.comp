@@ -1,0 +1,95 @@
+// subs_blend.comp - the GPU blend kernel in GLSL: the readable specification of subs_blend_cs.ll + subs_blend_math.ll.
+//
+// The console runs the offline-compiled IR (no shader compiler in the module, docs/RENDER_ARCH.md section 11). This file
+// states the same kernel in GLSL; build_ps5.sh compiles it to SPIR-V with glslangValidator as a syntax and type check.
+// Any change to the kernel is made in both and the host test (tests/ps5/test_blend_math.cpp) checks the IR arithmetic
+// against blend_tile_sdr_scalar / blend_tile_hdr_scalar (src/ui/subs_tile.cpp).
+//
+// One workgroup blends one 128 x 128 tile (64 KiB, 64KB_R_X order, which the layer tiles already use) of the display
+// buffer in place. Thread t handles texels it * 1024 + t * 4 .. + 3 for it = 0..15.
+//
+// The two storage buffers are the IR's two buffer descriptors (V#): the GPU block (job tables, colour and alpha tiles)
+// and the destination (one display buffer). The job record holds byte offsets into them, never addresses.
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 460
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+// V# s2..s5: the GPU block, byte-addressed (job tables at args.jobs_off, colour and alpha tiles)
+layout(std430, set = 0, binding = 0) readonly buffer Block
+{
+    uint w[];
+} blk;
+// V# s6..s9: the destination, one display buffer of 510 tiles
+layout(std430, set = 0, binding = 1) buffer Dest
+{
+    uint w[];
+} dst;
+
+// the user SGPRs s10, s11 of the IR entry
+layout(push_constant) uniform Args
+{
+    uint jobs_off; // byte offset of the job table in the GPU block
+    uint njobs;
+} args;
+
+uint scaled(uint x, uint sh, uint mask, uint k)
+{
+    return (((x >> sh) & mask) * k) >> 8;
+}
+
+uint channel(uint d, uint sc, uint ia, uint sh, uint mask)
+{
+    uint c = ((((d >> sh) & mask) * ia) >> 8) + sc;
+    return min(c, mask) << sh;
+}
+
+uint inverse(uint a)
+{
+    return 256u - a - (a >> 7);
+}
+
+uint blend_sdr(uint d, uint s0, uint k)
+{
+    uint t0 = scaled(s0, 0u, 255u, k), t1 = scaled(s0, 8u, 255u, k);
+    uint t2 = scaled(s0, 16u, 255u, k), t3 = scaled(s0, 24u, 255u, k);
+    uint ia = inverse(t3);
+    uint o = channel(d, t0, ia, 0u, 255u) | channel(d, t1, ia, 8u, 255u) | channel(d, t2, ia, 16u, 255u) |
+             channel(d, t3, ia, 24u, 255u);
+    return s0 == 0u ? d : o;
+}
+
+uint blend_hdr(uint d, uint s, uint a0, uint k)
+{
+    uint am = a0 & 255u;
+    uint ia = inverse((am * k) >> 8);
+    uint o = channel(d, scaled(s, 0u, 1023u, k), ia, 0u, 1023u) | channel(d, scaled(s, 10u, 1023u, k), ia, 10u, 1023u) |
+             channel(d, scaled(s, 20u, 1023u, k), ia, 20u, 1023u) | (d & 0xC0000000u);
+    return am == 0u ? d : o;
+}
+
+void main()
+{
+    uint tg = gl_WorkGroupID.x, tid = gl_LocalInvocationID.x;
+    if (tg >= args.njobs || tid >= 256u)
+        return;
+    // gpu_blend.h GpuJob: dst_off, k, col_off, alpha_off, flags, reserved[3] (bytes)
+    uint jw = (args.jobs_off + tg * 32u) >> 2;
+    uint dst_off = blk.w[jw], k = blk.w[jw + 1u], col_off = blk.w[jw + 2u], alpha_off = blk.w[jw + 3u];
+    bool hdr = (blk.w[jw + 4u] & 1u) != 0u;
+    for (uint it = 0u; it < 16u; it++)
+    {
+        uint t = it * 4096u + tid * 16u; // texel it * 1024 + tid * 4, in bytes
+        uint dw = (dst_off + t) >> 2, sw = (col_off + t) >> 2;
+        if (hdr)
+        {
+            uint a = blk.w[(alpha_off + it * 1024u + tid * 4u) >> 2];
+            for (uint c = 0u; c < 4u; c++)
+                dst.w[dw + c] = blend_hdr(dst.w[dw + c], blk.w[sw + c], a >> (8u * c), k);
+        }
+        else
+            for (uint c = 0u; c < 4u; c++)
+                dst.w[dw + c] = blend_sdr(dst.w[dw + c], blk.w[sw + c], k);
+    }
+}

@@ -1,0 +1,9 @@
+/* gtavi_subs_mod.map - the in-game module exports only its entry points.
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+{
+  global:
+    module_start;
+    module_stop;
+  local:
+    *;
+};

@@ -1,0 +1,66 @@
+; gtavi-ps5-native-subs runtime configuration
+; Copy to /data/gtavi-subs/config.ini on your PS5 (optional — built-in defaults match these values).
+; 复制到 PS5 的 /data/gtavi-subs/config.ini（可选，内置默认值与此完全一致）。
+
+[channels]
+; Enable/disable each subtitle channel (on / off)
+; 开关三个独立字幕通道：电台（含脱口秀/播客/广告）、音乐歌词、警方实时调度
+radio = on
+music = on
+police = on
+
+[text]
+; bilingual (Chinese + original English/lyrics) | zh_only (Chinese only) | src_only (original only)
+; bilingual = 中英双语 | zh_only = 仅中文 | src_only = 仅原文
+mode = bilingual
+; hans (Simplified Chinese) | hant (Traditional Chinese, requires zh-Hant subs.raw.bin + font.otf)
+script = hans
+
+[style]
+; Radio/Music primary subtitle font size (px at 4K 3840x2160; auto-scales on 1080p/1440p)
+font_px = 38
+; Secondary original-language line scale (% of font_px)
+secondary_pct = 74
+; Police tactical HUD font size (px at 4K)
+hud_font_px = 34
+; Translucent backdrop opacity (0..100) and text opacity (0..100)
+backdrop_opacity = 60
+text_opacity = 100
+; Show song title / station pill on track change (on / off)
+show_title = on
+
+[hdr]
+; SDR-in-HDR10 paper white brightness in nits (default 203 nits per ITU-R BT.2408)
+paper_white_nits = 203
+; auto (detects game HDR10 vs SDR swapchain) | hdr10 | sdr
+output = auto
+
+[layout]
+; Left zone (Radio & Music 2-row stacked subtitles, above minimap)
+left_x = 96
+left_bottom = 640
+left_width = 1400
+; Right zone (Police tactical HUD, below top-right wanted stars & cash HUD)
+right_x = 48
+right_top = 600
+right_width = 1000
+; Minimum top clearance from bottom-center native dialogue subtitles
+native_safe_top = 400
+
+[police]
+; Max concurrent police dispatch / officer lines (1..4) and hold duration (ms)
+lines = 3
+hold_ms = 5000
+
+[timing]
+title_hold_ms = 6000
+fade_ms = 220
+cue_linger_ms = 600
+
+[memory]
+glyph_cache_kib = 1536
+
+[paths]
+font = /data/gtavi-subs/font.otf
+latin_font = /data/gtavi-subs/latin.ttf
+subs = /data/gtavi-subs/subs.raw.bin

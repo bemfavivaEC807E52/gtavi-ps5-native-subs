@@ -1,0 +1,30 @@
+# Build outputs & scratch
+build/
+dist/
+*.o
+*.obj
+*.elf
+*.prx
+*.bin
+*.spv
+*.exe
+*.pdb
+*.ilk
+*.sqlite
+*.db
+*.ttf
+*.otf
+*.zip
+*.7z
+*.png
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# Internal development briefs and scratch refs
+docs/brief-*.md
+docs/AUDIT-*.md
+docs/upstream-ref/
+docs/upstream-ref
