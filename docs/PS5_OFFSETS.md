@@ -14,6 +14,17 @@ All offsets below are in bytes. Add the RVA to the module base once. Re-read poi
 | `kActiveMaskRva` | `0x0DD2CBB0` | `0x0E12CBB0` | Inline 160-byte bitset, least significant bit first |
 | `kCursorsRva` | `0x0DD2EF58` | `0x0E12EF58` | Inline 1280 × 16 bytes at mask `+0x23A8` |
 | `kBankPoolRva` | `0x0DD79E00` | `0x0E179E00` | Pointer value `0x100C8D2020`. Bank stride **`0x870`** |
+| `kRadioMgrRva` | `0x0DCEC6C0` | `0x0E0EC6C0` | `g_RadioAudioEntity*`: total stations (`u32 +0x840`, 141), wheel count (`u32 +0x964`, 22), active player station pointer (`u64 +0xF68`; `0` when off, otherwise `*(u16 *)(cur + 0x08) == *(u16 *)(wave + 0x34)`) |
+
+### DualSense Speaker (`Pad`) & Police Radio Submixes (`v1.0.1`)
+
+Live mixer inspection of `audMixerDeviceProspero` (`M = *(u64 *)(base + 0x0E7BB860)`, `nbus = 132`, stride `0x820`, name JOAAT hash at bus `+0x810`) and `CreateSubmix` calls (`0x2dd9300..0x2ddd0e7`) identified the hardware output chain for the PS5 DualSense controller speaker:
+
+- `bus 119..126` (`SpchDsp_0..SpchDsp_7`, hashes `0x8b645b27..0xccb35db8`, mono) — 8 dynamic speech-DSP submixes for police radio transmissions.
+- `bus 81` (`ScannerFE`, `0x843c78a4`) and `bus 80` (`ScannerPos`, `0xa610d2d8`) — frontend vs. 3D positional scanner submixes.
+- `bus 128` (`Pad`, `0x4a0cad48`, mono, pointer cached at `M + 0x3CD38`, PCM buffer at `bus + 0x670`) — sole mixer submix copied directly by `audMixerDeviceProspero` (`0x83882ff..0x8388415`) into the `sceAudioOut2` DualSense speaker buffer (`*(u64 *)(M + 0x3CD48)` at float offset `*(u32 *)(M + 0x3CD8C)`, 256 samples / 1024 bytes per tick; zeroed via `memset` when silent).
+- `bus 129` (`PadHaptics`, `0xede2735a`, stereo) — DualSense haptic actuator output.
+- `bus 5` (`Speech`, `0x09bbf7c4` → `bus 1` `Ambisonics Endpoint`) — 3D world street voices (not routed to the DualSense speaker).
 
 The PS5 bank stride exceeds the Xbox 1.0.2.1 reference (`0x868`) by eight bytes. The end of the PS5 cursor array is `0x28` bytes before the wave pool. The field at bank-global `+8` held `0xA` in the exploratory read. Its meaning and the bank capacity are unresolved. The probe restricts bank lookups to indices 0–511. This is a sampling limit.
 

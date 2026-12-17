@@ -99,7 +99,8 @@ bool RageReader::init(const GameMem &mem, const RageLayout &lay)
     memset(prev_, 0, sizeof(prev_));
     memset(bank_, 0, sizeof(bank_));
     memset(nodes_, 0, sizeof(nodes_));
-    pass_ = 0, prev_us_ = 0, graph_pass_ = 0;
+    pass_ = 0, prev_us_ = 0, graph_pass_ = 0, pad_pass_ = 0, pad_active_ = false, mixer_ = 0;
+    radio_pass_ = 0, radio_group_ = kGroupUnchecked;
     ready_ = true;
     return true;
 }
@@ -237,7 +238,7 @@ uint32_t RageReader::snapshot(uint64_t now_us, WaveObs *obs, uint32_t max_obs)
             o.duration_ms = known ? ms_of(y.total, speed) : 0u;
             o.pos_ms = known && y.current != UINT32_MAX ? ms_of(y.current > y.total ? y.total : y.current, speed) : 0u;
             o.valid = live, o.same = same, o.timed = timed;
-            o.nvoices = 0, o.linked_voices = 0, o.traced = false;
+            o.nvoices = 0, o.linked_voices = 0, o.group = 0xFFFFu, o.pad_audio = false, o.traced = false;
         }
         pv.valid = true, pv.bank = pair[0], pv.index = pair[1], pv.resource = bk->resource;
         pv.directory = bk->directory;
@@ -262,6 +263,7 @@ bool RageReader::load_graph()
     uint8_t m[32];
     if (!rd(lay_.base + lay_.mixer, &mgr, 8) || !plausible(lay_.base, mgr) || !rd(mgr + 0x10u, m, 32))
         return false;
+    mixer_ = mgr;
     // two arrays {u32 used, u32 capacity, u64 data}: buses at M+0x10, voices at M+0x20
     nbus_ = u32(m + 4), bus_data_ = u64(m + 8);
     nvoice_ = u32(m + 20), voice_data_ = u64(m + 24);
@@ -323,16 +325,95 @@ int RageReader::next_bus(int index)
     return dest;
 }
 
+uint16_t RageReader::player_radio_group()
+{
+    if (!ready_ || !lay_.radio_mgr)
+        return kGroupUnchecked;
+    if (radio_pass_ == pass_)
+        return radio_group_;
+    radio_pass_ = pass_;
+    radio_group_ = kGroupUnchecked;
+    uint64_t mgr = 0;
+    uint32_t total = 0, wheel = 0;
+    if (!rd(lay_.base + lay_.radio_mgr, &mgr, 8) || !plausible(lay_.base, mgr) || !rd(mgr + 0x840u, &total, 4) ||
+        !rd(mgr + 0x964u, &wheel, 4) || total == 0u || total > 512u || wheel == 0u || wheel > 64u)
+        return radio_group_;
+    uint64_t cur = 0;
+    if (!rd(mgr + 0xF68u, &cur, 8))
+        return radio_group_;
+    if (!cur)
+    {
+        radio_group_ = kGroupOff;
+        return radio_group_;
+    }
+    uint16_t grp = 0xFFFFu;
+    if (!plausible(lay_.base, cur) || !rd(cur + 0x08u, &grp, 2) || grp == kGroupOff || grp == kGroupUnchecked)
+    {
+        radio_group_ = kGroupOff;
+        return radio_group_;
+    }
+    radio_group_ = grp;
+    return radio_group_;
+}
+
+bool RageReader::pcm_has_signal(uint64_t pcm_va)
+{
+    if (!plausible(lay_.base, pcm_va))
+        return false;
+    uint32_t samples[256];
+    if (!rd(pcm_va, samples, sizeof(samples)))
+        return false;
+    // 0x3A03126F = 0.0005f (~ -66 dBFS): strictly separates live audio from zeroed/silent buffers.
+    for (uint32_t i = 0; i < 256u; i++)
+    {
+        const uint32_t a = samples[i] & 0x7FFFFFFFu;
+        if (a >= 0x3A03126Fu && a < 0x7F800000u)
+            return true;
+    }
+    return false;
+}
+
+bool RageReader::pad_speaker_active()
+{
+    if (pad_pass_ == pass_)
+        return pad_active_;
+    pad_pass_ = pass_;
+    pad_active_ = false;
+    if (!graph_ok_ || !plausible(lay_.base, mixer_))
+        return false;
+    // Verify M+0x3CD38 points to the "Pad" submix (JOAAT 0x4A0CAD48) feeding the DualSense speaker port (M+0x3CD48).
+    uint64_t pad_bus = 0, hw_buf = 0;
+    uint32_t hash = 0, widx = 0;
+    if (!rd(mixer_ + 0x3CD38u, &pad_bus, 8) || !plausible(lay_.base, pad_bus) ||
+        !rd(pad_bus + 0x810u, &hash, 4) || hash != 0x4A0CAD48u)
+        return false;
+    if (rd(mixer_ + 0x3CD48u, &hw_buf, 8) && plausible(lay_.base, hw_buf))
+    {
+        if (!rd(mixer_ + 0x3CD8Cu, &widx, 4) || widx > 4096u)
+            widx = 0;
+        if (pcm_has_signal(hw_buf + (uint64_t)widx * 4u))
+        {
+            pad_active_ = true;
+            return true;
+        }
+    }
+    uint64_t bus_pcm = 0;
+    if (rd(pad_bus + 0x670u, &bus_pcm, 8) && pcm_has_signal(bus_pcm))
+        pad_active_ = true;
+    return pad_active_;
+}
+
 void RageReader::trace(WaveObs &o)
 {
     if (o.traced)
         return;
-    o.traced = true, o.nvoices = 0, o.linked_voices = 0;
+    o.traced = true, o.nvoices = 0, o.linked_voices = 0, o.group = 0xFFFFu, o.pad_audio = false;
     if (!ready_ || !load_graph())
         return;
     uint16_t out[2];
     if (!rd(objects_ + (uint64_t)o.slot * kWaveStride + 8u, out, 4))
         return;
+    (void)rd(objects_ + (uint64_t)o.slot * kWaveStride + 0x34u, &o.group, 2);
     for (uint32_t j = 0; j < nvoice_; j++)
     {
         const Voice &v = voices_[j];
@@ -382,6 +463,15 @@ void RageReader::trace(WaveObs &o)
             so.path = mn && en && d.loaded && mn->loaded && en->loaded && d.count == 2u && mn->count == 1u &&
                       en->count == 0u;
             so.refs[0] = d.loaded ? d.refs : 0u, so.refs[1] = mn ? mn->refs : 0u, so.refs[2] = en ? en->refs : 0u;
+            // For quieter single-send terminal radio buses (SpchDsp_0..7, e.g. officer radio replies at peak ~0.5),
+            // verify live audio on BOTH this bus's PCM buffer and the DualSense hardware output (bus 128 "Pad").
+            if (!o.pad_audio && v.count == 1u && mid < 0 && end < 0 && so.refs[0] >= 1u &&
+                peak > 0u && peak < 0x3F800000u && pad_speaker_active())
+            {
+                uint64_t dst_pcm = 0;
+                if (rd(bus_data_ + (uint64_t)dst * 0x820u + 0x670u, &dst_pcm, 8) && pcm_has_signal(dst_pcm))
+                    o.pad_audio = true;
+            }
         }
     }
 }
@@ -423,9 +513,10 @@ MediaStatus classify_media(const WaveObs &o)
     }
     // In-car radio/music holds refs=(0,2,1) (player stereo mix + vehicle emitter);
     // on-foot headphones hold refs=(0,2,0) (player stereo mix only, no vehicle emitter).
-    // Nearby 3D world/NPC-car/shop emitters hold (0,1,1), paused/ambient hold (0,0,1)/(0,0,2),
-    // and silent background stations hold (0,0,0). Require refs[1] >= 2 to admit only player audio.
-    if (r.refs[1] >= 2u)
+    // Nearby 3D NPC-car/shop emitters add (+0,+1,+1) each -> (0,1,1), (0,2,2), etc.,
+    // distant/paused emitters hold (0,0,1..N), and silent background stations hold (0,0,0).
+    // Requiring refs[1] >= 2 && refs[1] > refs[2] admits only player-listened audio.
+    if (r.refs[1] >= 2u && r.refs[1] > r.refs[2])
         return MS_CONNECTED;
     if (!r.refs[0] && !r.refs[1] && !r.refs[2])
         return MS_NO_DOWNSTREAM_REFS;
@@ -434,21 +525,27 @@ MediaStatus classify_media(const WaveObs &o)
 
 static bool is_audible_police(const WaveObs &o)
 {
-    // GTA VI runs silent virtual ambient police-scanner waves (wave +0x08 == 0xFFFF, linked_voices == 0)
-    // even at 0 wanted stars. Require an active physical voice with a positive finite mixer send peak.
+    // Strictly admit only DualSense / police radio transmissions routed through the single-send
+    // terminal radio-DSP submixes (SpchDsp_0..7, buses 119..126, mid < 0, end < 0, refs[0] >= 1):
+    //  - Loud DualSense dispatches (peak >= 1.0f, measured 3.07..3.86): admit immediately.
+    //  - Quieter DualSense officer radio replies (peak ~0.5, e.g. 0.511): admit when o.pad_audio
+    //    confirms live PCM signal on BOTH this SpchDsp bus AND the DualSense hardware output
+    //    (bus 128 "Pad", JOAAT 0x4A0CAD48 / M+0x3CD48).
+    //  - Silent virtual scanner waves (linked_voices == 0), silent background scanner loops
+    //    (pad_audio == false, peak 0.42..0.53), and 3D street speech on bus 5->1 ("Speech", never
+    //    sent to the DualSense speaker) are rejected.
     if (!o.linked_voices)
         return false;
     for (uint32_t i = 0; i < o.nvoices; i++)
     {
         const VoiceObs &v = o.voice[i];
-        if (!v.linked)
+        if (!v.linked || v.count != 1u || v.nsends != 1u)
             continue;
-        for (uint32_t s = 0; s < v.nsends; s++)
-        {
-            const uint32_t peak = v.send[s].peak_bits;
-            if (peak > 0u && peak < 0x7F800000u)
-                return true;
-        }
+        const SendObs &s = v.send[0];
+        if (s.mid < 0 && s.end < 0 && s.refs[0] >= 1u &&
+            s.peak_bits > 0u && s.peak_bits < 0x7F800000u &&
+            (s.peak_bits >= 0x3F800000u || o.pad_audio))
+            return true;
     }
     return false;
 }
@@ -655,8 +752,13 @@ bool RageTracker::observe(WaveObs *obs, uint32_t n, uint32_t now_ms, RageReader 
         const G6sbTrack *t = db_->media_track(mt[0]);
         if (!t || (t->channel == SUBS_CH_RADIO && !cfg_.radio) || (t->channel == SUBS_CH_MUSIC && !cfg_.music))
             continue;
+        const uint16_t player_group = reader ? reader->player_radio_group() : RageReader::kGroupUnchecked;
+        if (player_group == RageReader::kGroupOff)
+            continue;
         if (reader)
             reader->trace(o);
+        if (player_group != RageReader::kGroupUnchecked && o.group != player_group)
+            continue;
         if (classify_media(o) != MS_CONNECTED || nconn >= 64u)
             continue;
         uint32_t count = 0;

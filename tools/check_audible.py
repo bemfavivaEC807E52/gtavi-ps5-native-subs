@@ -91,7 +91,10 @@ def classify(r, channel):
         return "untimed"
     if channel == POLICE:
         has_audible = any(
-            v["linked"] and any(math.isfinite(s["peak"]) and s["peak"] > 0 for s in v["sends"])
+            v["linked"] and v["count"] == 1 and len(v["sends"]) == 1 and
+            v["sends"][0]["mid"] < 0 and v["sends"][0]["end"] < 0 and
+            v["sends"][0]["refs"][0] >= 1 and
+            math.isfinite(v["sends"][0]["peak"]) and v["sends"][0]["peak"] >= 1.0
             for v in r["voices"]
         )
         return "dispatch_audible" if has_audible else "dispatch_virtual"
@@ -110,7 +113,7 @@ def classify(r, channel):
     if len(routes) != 1:
         return "split"
     refs = next(iter(routes))[3]
-    if refs[1] >= 2:
+    if refs[1] >= 2 and refs[1] > refs[2]:
         return "connected"
     if not any(refs):
         return "no_downstream_refs"

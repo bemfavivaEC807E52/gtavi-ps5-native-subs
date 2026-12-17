@@ -12,15 +12,15 @@
 
 ---
 
-## 直接下载 / Direct Downloads (`v1.0.0`)
+## 直接下载 / Direct Downloads (`v1.0.1`)
 
 前往 **[GitHub Releases](https://github.com/bemfavivaEC807E52/gtavi-ps5-native-subs/releases)** 下载整包或单独 Payload：
 
 | 文件 | 说明（中文 / English） | 大小 | SHA-256 | 直接下载 |
 | --- | --- | ---: | --- | --- |
-| `gtavi-subs-v1.0.0-ps5-zh-Hans.zip` | **PS5 一键整包（简体中文 + 双语）**：含 `gtavi-subs.elf`、`gtavi-subs-auto.elf`、`subs.raw.bin`、子集化思源黑体 `font.otf`、默认 `config.ini` 与安装说明 | `39,118,632 B` | `c15317698a5e6f52e2bf0447c5c1b42ee8fe24ab42cc39fb35450e84a8e7636f` | [Download (v1.0.0)](https://github.com/bemfavivaEC807E52/gtavi-ps5-native-subs/releases/download/v1.0.0/gtavi-subs-v1.0.0-ps5-zh-Hans.zip) |
-| `gtavi-subs.elf` | 手动加载 Payload（进游戏后通过 `elfldr` 或 Payload Manager 启动） | `335,240 B` | `ef49d691d67040ea46040c458baefd767a4c655763e72a1cab3b535d1e0465c2` | [Download (v1.0.0)](https://github.com/bemfavivaEC807E52/gtavi-ps5-native-subs/releases/download/v1.0.0/gtavi-subs.elf) |
-| `gtavi-subs-auto.elf` | 自动守护 Payload（放入 etaHEN / Payload Manager 自启动，自动等待 GTA VI 启动挂载） | `113,120 B` | `34ec599be2d8dce32cf5a11ca44a09f4a8635f3d040dc7697f12753cb87a47b5` | [Download (v1.0.0)](https://github.com/bemfavivaEC807E52/gtavi-ps5-native-subs/releases/download/v1.0.0/gtavi-subs-auto.elf) |
+| `gtavi-subs-v1.0.1-ps5-zh-Hans.zip` | **PS5 一键整包（简体中文 + 双语）**：含 `gtavi-subs.elf`、`gtavi-subs-auto.elf`、`subs.raw.bin`、子集化思源黑体 `font.otf`、默认 `config.ini` 与安装说明 | `39,116,194 B` | `32734a84acfcf62337d4673d1f78e733afda6ddc5bc107af28c86ddf23614693` | [Download (v1.0.1)](https://github.com/bemfavivaEC807E52/gtavi-ps5-native-subs/releases/download/v1.0.1/gtavi-subs-v1.0.1-ps5-zh-Hans.zip) |
+| `gtavi-subs.elf` | 手动加载 Payload（进游戏后通过 `elfldr` 或 Payload Manager 启动） | `335,240 B` | `dbf056309c645255215d61a243f5a97e3acffd1d9232de5298531098c7d68c8c` | [Download (v1.0.1)](https://github.com/bemfavivaEC807E52/gtavi-ps5-native-subs/releases/download/v1.0.1/gtavi-subs.elf) |
+| `gtavi-subs-auto.elf` | 自动守护 Payload（放入 etaHEN / Payload Manager 自启动，自动等待 GTA VI 启动挂载） | `113,120 B` | `d1f35fba562311dee413c5bb8b127a72d00fb37549e8fcbdf549fc5a7a88e4b6` | [Download (v1.0.1)](https://github.com/bemfavivaEC807E52/gtavi-ps5-native-subs/releases/download/v1.0.1/gtavi-subs-auto.elf) |
 
 ---
 
@@ -35,9 +35,8 @@
 2. **原生 RAGE 内存直读 + 精准声学过滤**
    - 直接读取 RAGE 音频槽位与混音器路由表（无录音、无语音识别、不破坏 Dolby Atmos 全景声与 DualSense 手柄声道）。
    - **精确识别玩家真正收听的音频**：
-     - 车内电台/点播（`refs = 0/2/1`）与步行戴耳机（`refs = 0/2/0`）稳定触发；
-     - 自动过滤附近路人车/商铺 3D 外放（`refs = 0/1/1`）、暂停态（`0/0/1`）与后台静音预跑电台（`0/0/0`）；
-     - 警方通道强制校验真实物理发声通道与非零音量峰值，彻底拦截 0 星时引擎后台空转的无声虚拟调度，同时保留 0 星下真实可听到的现场警员语音；
+     - 直接校验游戏引擎玩家电台/耳机状态（`g_RadioAudioEntity`，`base + 0x0DCEC6C0`、`cur = +0xF68`、`cur + 0x08 == wave + 0x34`）并结合混音器下游引用（车内 `0/2/1`、步行耳机 `0/2/0`），彻底杜绝路人车、酒吧、商铺等 3D 外放音响误出字幕；
+     - **DualSense 蓝牙手柄警台精准门控**：仅放行警用无线电专用子总线（`SpchDsp_0..7`，`bus 119..126`）中实际输出至 DualSense 手柄扬声器的内容（响亮调度 `peak >= 1.0` 首帧放行；较轻的手柄警员无线电回复如 `peak ~ 0.5` 直接核对 `bus 128 ("Pad")` / `M + 0x3CD48` 硬件输出缓冲与当前总线 PCM 信号），彻底过滤后台无声警台空转与不走手柄扬声器的 3D 街头喊话（`bus 5 → 1 "Speech"`）；
      - 媒体匹配采用 15 ms 最近时长容差，兼容上游 0.01 秒量化时长估值的长篇脱口秀/播客节段。
 3. **4K HDR10 / SDR 原生 GPU 计算着色器合成**
    - 通过独立 `sceAgcDcbSetFlip` GOT 钩子注入 RDNA 2 MUBUF 计算着色器，直接按 PS5 `64KB_R_X` 瓦片布局合成到游戏交换链，自动识别 **HDR10（PQ BT.2020 2:10:10:10，默认纸白 203 nits）** 与 **SDR（sRGB）**。
@@ -49,7 +48,7 @@
 
 ### 快速安装与使用（运行期零电脑）
 
-1. 下载发行版里的 **`gtavi-subs-v1.0.0-ps5-zh-Hans.zip`** 并解压。
+1. 下载发行版里的 **`gtavi-subs-v1.0.1-ps5-zh-Hans.zip`** 并解压。
 2. 将压缩包里的 `data/gtavi-subs/` 整个目录复制到 PS5 的 **`/data/gtavi-subs/`**（可通过 U 盘 + PS5-Xplorer、PS5Upload 或 FTP `2121` 端口）：
    - `/data/gtavi-subs/subs.raw.bin`
    - `/data/gtavi-subs/font.otf`
@@ -86,8 +85,8 @@ Standalone native Chinese / bilingual subtitle overlay for **Grand Theft Auto VI
    - **Police**: Independent top-right tactical HUD for police radio dispatch and officer speech (1,112,690 tracks with 52,343 structured code/unit/vehicle metadata entries).
 2. **Read-Only RAGE Audio Tracking & Acoustic Gating**
    - Reads RAGE active wave slots and mixer routing tables directly without touching audio output or running ASR.
-   - **Player-focused media filter**: Requires `refs[1] >= 2` to accept in-car playback (`0/2/1`) and on-foot headphones (`0/2/0`) while rejecting nearby 3D world/NPC-car/shop emitters (`0/1/1`), paused emitters (`0/0/1`), and silent background stations (`0/0/0`).
-   - **Audible police filter**: Requires an active physical voice (`linked_voices > 0`) with a positive finite mixer send peak, eliminating silent 0-star virtual background scanner loops while preserving audible officer/police audio at any wanted level.
+   - **Player-focused media filter**: Gates media candidates on the engine's active player radio/headphone station (`g_RadioAudioEntity` at `base + 0x0DCEC6C0`, `cur = +0xF68`, matching `*(u16 *)(cur + 0x08) == *(u16 *)(wave + 0x34)`) combined with `refs[1] >= 2 && refs[1] > refs[2]` (`0/2/1` in-car, `0/2/0` on-foot headphones), eliminating nearby NPC car, club, and world stereo false positives.
+   - **DualSense hardware-verified police radio filter**: Strictly admits police radio transmissions on `SpchDsp_0..7` (buses `119..126`) routed to the DualSense speaker (`peak >= 1.0` for dispatches, or live PCM verification on both the active `SpchDsp` bus and DualSense hardware output `bus 128 ("Pad")` / `M + 0x3CD48` for quieter officer radio replies around `peak ~ 0.5`), blocking silent virtual/background scanner loops and 3D street speech (`bus 5 -> 1`).
    - **15 ms media closest-match floor**: Accurately matches 10 ms-quantized upstream talk-radio/podcast durations against exact PS5 sample counts while keeping police at strict header tolerance (`4 ms`).
 3. **Native 4K HDR10 / SDR GPU Compute Compositing**
    - Hooks `sceAgcDcbSetFlip` via GOT chaining and dispatches an RDNA 2 hardware-bounds-checked MUBUF compute shader directly onto PS5 `64KB_R_X` tiled swapchains, automatically adapting to **HDR10 (PQ BT.2020 2:10:10:10, 203 nits paper white)** and **SDR (sRGB)**.
@@ -99,7 +98,7 @@ Standalone native Chinese / bilingual subtitle overlay for **Grand Theft Auto VI
 
 ### Quick Installation (Zero PC Needed at Runtime)
 
-1. Download and extract **`gtavi-subs-v1.0.0-ps5-zh-Hans.zip`** from [Releases](https://github.com/bemfavivaEC807E52/gtavi-ps5-native-subs/releases/latest).
+1. Download and extract **`gtavi-subs-v1.0.1-ps5-zh-Hans.zip`** from [Releases](https://github.com/bemfavivaEC807E52/gtavi-ps5-native-subs/releases/latest).
 2. Copy `data/gtavi-subs/` to **`/data/gtavi-subs/`** on your PS5 (via USB + PS5-Xplorer, PS5Upload, or FTP port `2121`):
    - `/data/gtavi-subs/subs.raw.bin`
    - `/data/gtavi-subs/font.otf`

@@ -47,6 +47,7 @@ struct RageLayout
     uint64_t base = 0;
     uint32_t wave_pool = 0x0DD33F80u, active_mask = 0x0DD2CBB0u, cursors = 0x0DD2EF58u, bank_pool = 0x0DD79E00u;
     uint32_t mixer = 0x0E7BB860u, routes = 0x0DD0A530u;
+    uint32_t radio_mgr = 0x0DCEC6C0u; // g_RadioAudioEntity* (PPSA38500 01.002.001)
 };
 
 constexpr uint32_t kWaveSlots = 1280u;
@@ -89,6 +90,8 @@ struct WaveObs
     bool valid, same, timed; // probe semantics: cursor valid, identity stable, advancing at the declared rate
     uint8_t nvoices;         // voices recorded; traced only for media candidates
     uint8_t linked_voices;   // linked voices found (may exceed nvoices)
+    uint16_t group;          // wave +0x34 station/group id (filled by trace(); 0xFFFF when unread)
+    bool pad_audio;          // live DualSense speaker hardware output (bus 128 "Pad" / M+0x3CD48) & bus PCM active
     bool traced;
     static constexpr uint32_t kVoices = 8u;
     VoiceObs voice[kVoices];
@@ -108,8 +111,13 @@ class RageReader
     bool init(const GameMem &mem, const RageLayout &lay);
     // one pass at now_us: every active slot with an ADAT key, timed against the previous pass; returns the count
     uint32_t snapshot(uint64_t now_us, WaveObs *obs, uint32_t max_obs);
-    // fills o.voice[] from the mixer graph (Phase 2B trace); the graph is read once per pass, on first use
+    // fills o.voice[] and o.group from the mixer graph (Phase 2B trace); the graph is read once per pass, on first use
     void trace(WaveObs &o);
+    // active player radio/headphone station group id (cur +0x08 == wave +0x34); cached once per pass.
+    // Returns kGroupOff when the player radio/headphones are off, or kGroupUnchecked if unavailable/unverified.
+    static constexpr uint16_t kGroupUnchecked = 0xFFFEu;
+    static constexpr uint16_t kGroupOff = 0xFFFFu;
+    uint16_t player_radio_group();
     const ReaderStats &stats() const
     {
         return st_;
@@ -151,6 +159,8 @@ class RageReader
     };
 
     bool rd(uint64_t va, void *dst, uint32_t n);
+    bool pcm_has_signal(uint64_t pcm_va);
+    bool pad_speaker_active();
     const Bank *bank(uint32_t slot);
     bool load_graph();
     int next_bus(int index);
@@ -169,6 +179,11 @@ class RageReader
     // mixer graph of the current pass
     uint32_t graph_pass_ = 0;
     bool graph_ok_ = false;
+    uint32_t pad_pass_ = 0;
+    bool pad_active_ = false;
+    uint32_t radio_pass_ = 0;
+    uint16_t radio_group_ = kGroupUnchecked;
+    uint64_t mixer_ = 0;
     uint64_t bus_data_ = 0, voice_data_ = 0;
     uint32_t nbus_ = 0, nvoice_ = 0;
     Voice voices_[kVoiceMax] = {};
