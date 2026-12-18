@@ -339,8 +339,8 @@ static bool wait_first_flip(struct process game, uintptr_t base)
         if (mdbg_copyout(game.pid, (intptr_t)(base + GTAVI_RVA_SETFLIP_GOT), &flip, sizeof(flip)) == 0 && flip &&
             (flip < base || flip >= base + GTAVI_EBOOT_END_RVA))
         {
-            log_line("SetFlip GOT resolved (%#llx); settling 2 s\n", (unsigned long long)flip);
-            for (int i = 0; i < 4; i++)
+            log_line("SetFlip GOT resolved (%#llx); settling 5 s\n", (unsigned long long)flip);
+            for (int i = 0; i < 10; i++)
                 if (!wait_live(game, 500))
                     return false;
             return true;
@@ -517,7 +517,8 @@ static bool loader_result(pid_t pid, int *rc, int *hooked)
     return true;
 }
 
-static void monitor(struct process game, uintptr_t base)
+/* returns true only when loader finished cleanly with rc=2 and a retry is allowed */
+static bool monitor(struct process game, uintptr_t base, int attempt, int max_attempts)
 {
     bool live = false, finished = false;
     const int64_t t0 = monotonic_ms();
@@ -539,13 +540,26 @@ static void monitor(struct process game, uintptr_t base)
         if (!live && !finished && loader_result(game.pid, &rc, &hooked))
         {
             finished = true;
-            log_line("pid=%d loader finished rc=%d hooked=%d\n", (int)game.pid, rc, hooked);
+            log_line("pid=%d loader finished rc=%d hooked=%d (attempt %d/%d)\n", (int)game.pid, rc, hooked, attempt,
+                     max_attempts);
             if (!hooked)
             {
                 /* refused before writing to the game, or already running: nothing to guard against */
                 (void)remove_file(GUARD);
                 if (rc)
                     notify("gtavi-subs: not started (see gtavi-subs-loader.log)");
+            }
+            else if (rc == 2)
+            {
+                /* RC_FAILED: loader cleanly restored the stub and handoff (unlike rc=3 RC_STUB_LEFT). */
+                (void)remove_file(GUARD);
+                if (attempt < max_attempts)
+                {
+                    log_line("pid=%d cold-boot rc=2 on attempt %d/%d; retrying in 6 s\n", (int)game.pid, attempt,
+                             max_attempts);
+                    return true;
+                }
+                notify("gtavi-subs: start failed (see gtavi-subs-loader.log)");
             }
             else if (rc)
                 notify("gtavi-subs: start failed (see gtavi-subs-loader.log)");
@@ -562,6 +576,7 @@ static void monitor(struct process game, uintptr_t base)
         log_line("pid=%d exited %s\n", (int)game.pid,
                  live ? "after gtavi-subs ran" : exists(GUARD) ? "before gtavi-subs ran (next launch skipped once)"
                                                                : "without gtavi-subs");
+    return false;
 }
 
 static void run_session(struct process game)
@@ -575,16 +590,6 @@ static void run_session(struct process game)
         }
         return;
     }
-    const int payload = open(PAYLOAD, O_RDONLY);
-    struct stat st;
-    if (payload < 0 || fstat(payload, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 1024)
-    {
-        if (payload >= 0)
-            close(payload);
-        log_line("payload missing, unreadable or too small: %s\n", PAYLOAD);
-        notify("gtavi-subs: payload missing");
-        return;
-    }
     log_line("fresh %s launch pid=%d\n", GTAVI_TITLE_ID, (int)game.pid);
     uintptr_t base = 0;
     for (int i = 0; i < 200 && !base && wait_live(game, 0); i++)
@@ -595,35 +600,57 @@ static void run_session(struct process game)
     }
     if (base != GTAVI_EBOOT_BASE || !wait_first_flip(game, base) || !wait_live(game, 0))
     {
-        close(payload);
         log_line("pid=%d launch sequence ended before the transfer (base %#llx)\n", (int)game.pid,
                  (unsigned long long)base);
         return;
     }
-    if (module_live(game, base, NULL) == 1)
+    const int max_attempts = 2;
+    for (int attempt = 1; attempt <= max_attempts && wait_live(game, 0); attempt++)
     {
+        if (attempt > 1)
+        {
+            for (int i = 0; i < 12; i++)
+                if (!wait_live(game, 500))
+                    return;
+        }
+        if (module_live(game, base, NULL) == 1)
+        {
+            log_line("pid=%d gtavi-subs already running; nothing sent\n", (int)game.pid);
+            return;
+        }
+        const int payload = open(PAYLOAD, O_RDONLY);
+        struct stat st;
+        if (payload < 0 || fstat(payload, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 1024)
+        {
+            if (payload >= 0)
+                close(payload);
+            log_line("payload missing, unreadable or too small: %s\n", PAYLOAD);
+            notify("gtavi-subs: payload missing");
+            return;
+        }
+        if (attempt > 1)
+            (void)remove_file(LOADER_LOG);
+        if (!touch(GUARD) || !touch(AUTO_MARK))
+        {
+            (void)remove_file(GUARD);
+            close(payload);
+            return;
+        }
+        off_t sent = 0;
+        const int err = send_payload(payload, st.st_size, game, &sent);
         close(payload);
-        log_line("pid=%d gtavi-subs already running; nothing sent\n", (int)game.pid);
-        return;
+        if (err)
+        {
+            log_line("ELF transfer failed at %lld/%lld bytes: errno=%d\n", (long long)sent, (long long)st.st_size, err);
+            (void)remove_file(AUTO_MARK);
+            (void)remove_file(GUARD); /* the loader never ran */
+            return;
+        }
+        log_line("sent %lld bytes to the local ELF loader for pid=%d (attempt %d/%d)\n", (long long)sent, (int)game.pid,
+                 attempt, max_attempts);
+        if (!monitor(game, base, attempt, max_attempts))
+            return;
     }
-    if (!touch(GUARD) || !touch(AUTO_MARK))
-    {
-        (void)remove_file(GUARD);
-        close(payload);
-        return;
-    }
-    off_t sent = 0;
-    const int err = send_payload(payload, st.st_size, game, &sent);
-    close(payload);
-    if (err)
-    {
-        log_line("ELF transfer failed at %lld/%lld bytes: errno=%d\n", (long long)sent, (long long)st.st_size, err);
-        (void)remove_file(AUTO_MARK);
-        (void)remove_file(GUARD); /* the loader never ran */
-        return;
-    }
-    log_line("sent %lld bytes to the local ELF loader for pid=%d\n", (long long)sent, (int)game.pid);
-    monitor(game, base);
 }
 
 int main(void)
