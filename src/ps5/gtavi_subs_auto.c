@@ -213,8 +213,10 @@ static pid_t find_game(void)
     return found;
 }
 
-static long long process_start(pid_t pid)
+static bool proc_info(pid_t pid, struct kinfo_proc *out)
 {
+    if (pid <= 0)
+        return false;
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
     union
     {
@@ -222,10 +224,25 @@ static long long process_start(pid_t pid)
         uint8_t buf[8192];
     } entry;
     size_t len = sizeof(entry);
-    if (pid <= 0 || sysctl(mib, 4, entry.buf, &len, NULL, 0) != 0 || len < sizeof(entry.info) ||
+    if (sysctl(mib, 4, entry.buf, &len, NULL, 0) != 0 || len < sizeof(entry.info) ||
         entry.info.ki_pid != pid || entry.info.ki_stat == 5 /* SZOMB */)
+        return false;
+    if (out)
+        *out = entry.info;
+    return true;
+}
+
+static bool proc_suspended(const struct kinfo_proc *ki)
+{
+    return ki->ki_stat == 4 /* SSTOP */ || (ki->ki_flag & 0xE0000 /* P_STOPPED */) != 0;
+}
+
+static long long process_start(pid_t pid)
+{
+    struct kinfo_proc ki;
+    if (!proc_info(pid, &ki))
         return -1;
-    return (long long)entry.info.ki_start.tv_sec * 1000000 + entry.info.ki_start.tv_usec;
+    return (long long)ki.ki_start.tv_sec * 1000000 + ki.ki_start.tv_usec;
 }
 
 static struct process read_owner(int fd)
@@ -246,9 +263,22 @@ static struct process read_owner(int fd)
     return owner;
 }
 
-static bool alive(struct process process)
+/* Across PS5 Rest Mode, ki_start shifts with boottime; verify process identity by pid + eboot comm
+ * (and title_id when not suspended) instead of ki_start equality. */
+static bool game_alive(pid_t pid)
 {
-    return process.pid > 0 && process.start >= 0 && process_start(process.pid) == process.start;
+    struct kinfo_proc ki;
+    if (!proc_info(pid, &ki) || !strstr(ki.ki_comm, "eboot"))
+        return false;
+    if (!proc_suspended(&ki))
+        return title_matches(pid);
+    return true;
+}
+
+static bool game_suspended(pid_t pid)
+{
+    struct kinfo_proc ki;
+    return proc_info(pid, &ki) && proc_suspended(&ki);
 }
 
 static bool current_lock_file(int fd)
@@ -260,20 +290,23 @@ static bool current_lock_file(int fd)
 
 static int take_lock(void)
 {
-    const int old_fd = open(AUTO_LOCK, O_RDONLY);
+    const int old_fd = open(AUTO_LOCK, O_RDWR);
     if (old_fd >= 0)
     {
+        const bool held = flock(old_fd, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
         const struct process old = read_owner(old_fd);
+        if (!held)
+            (void)flock(old_fd, LOCK_UN);
         close(old_fd);
-        if (old.pid != getpid() && alive(old))
+        if (held && old.pid != getpid() && proc_info(old.pid, NULL))
         {
             log_line("asking previous launcher pid=%d to stop\n", (int)old.pid);
             if (!touch(AUTO_STOP))
                 return -1;
             const int64_t deadline = monotonic_ms() + 3000;
-            while (alive(old) && monotonic_ms() < deadline)
+            while (proc_info(old.pid, NULL) && monotonic_ms() < deadline)
                 sleep_ms(30);
-            const bool exited = !alive(old);
+            const bool exited = !proc_info(old.pid, NULL);
             if (!remove_file(AUTO_STOP))
                 return -1;
             if (!exited)
@@ -295,7 +328,7 @@ static int take_lock(void)
         log_line("cannot open PID lock: errno=%d\n", errno);
         return -1;
     }
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0 || !current_lock_file(fd) || alive(read_owner(fd)))
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0 || !current_lock_file(fd))
     {
         log_line("PID lock is owned by another launcher\n");
         close(fd);
@@ -318,7 +351,31 @@ static bool wait_live(struct process game, int ms)
 {
     if (ms)
         sleep_ms(ms);
-    return !exists(AUTO_STOP) && !exists(NOAUTO) && alive(game);
+    return !exists(AUTO_STOP) && !exists(NOAUTO) && game_alive(game.pid);
+}
+
+static bool wait_unsuspended(struct process game)
+{
+    bool was_suspended = false;
+    while (wait_live(game, 0) && game_suspended(game.pid))
+    {
+        if (!was_suspended)
+        {
+            was_suspended = true;
+            log_line("pid=%d suspended (SSTOP); waiting before kernel/loader access\n", (int)game.pid);
+        }
+        sleep_ms(500);
+    }
+    if (!wait_live(game, 0))
+        return false;
+    if (was_suspended)
+    {
+        log_line("pid=%d resumed; settling 5 s\n", (int)game.pid);
+        for (int i = 0; i < 10; i++)
+            if (!wait_live(game, 500) || game_suspended(game.pid))
+                return wait_live(game, 0) ? wait_unsuspended(game) : false;
+    }
+    return true;
 }
 
 static uintptr_t game_base(pid_t pid)
@@ -335,6 +392,12 @@ static bool wait_first_flip(struct process game, uintptr_t base)
     const int64_t deadline = monotonic_ms() + 180000;
     while (monotonic_ms() < deadline && wait_live(game, 0))
     {
+        if (game_suspended(game.pid))
+        {
+            if (!wait_unsuspended(game))
+                return false;
+            continue;
+        }
         uint64_t flip = 0;
         if (mdbg_copyout(game.pid, (intptr_t)(base + GTAVI_RVA_SETFLIP_GOT), &flip, sizeof(flip)) == 0 && flip &&
             (flip < base || flip >= base + GTAVI_EBOOT_END_RVA))
@@ -343,7 +406,7 @@ static bool wait_first_flip(struct process game, uintptr_t base)
             for (int i = 0; i < 10; i++)
                 if (!wait_live(game, 500))
                     return false;
-            return true;
+            return wait_unsuspended(game);
         }
         sleep_ms(250);
     }
@@ -355,6 +418,8 @@ static bool wait_first_flip(struct process game, uintptr_t base)
 /* the module's mailbox: 1 live (OWNER_LIVE and the heartbeat advances), 0 not yet, -1 unreadable */
 static int module_live(struct process game, uintptr_t base, struct gtavi_mailbox *out)
 {
+    if (game_suspended(game.pid))
+        return -1;
     struct gtavi_mailbox a, b;
     if (mdbg_copyout(game.pid, (intptr_t)(base + GTAVI_MAILBOX_RVA), &a, sizeof(a)) != 0)
         return -1;
@@ -363,6 +428,8 @@ static int module_live(struct process game, uintptr_t base, struct gtavi_mailbox
     for (int i = 0; i < 15; i++)
     {
         sleep_ms(100);
+        if (game_suspended(game.pid))
+            return 1;
         if (mdbg_copyout(game.pid, (intptr_t)(base + GTAVI_MAILBOX_RVA), &b, sizeof(b)) != 0)
             return -1;
         if (b.magic == GTAVI_MB_MAGIC && b.heartbeat_ms != a.heartbeat_ms)
@@ -522,9 +589,9 @@ static bool monitor(struct process game, uintptr_t base, int attempt, int max_at
 {
     bool live = false, finished = false;
     const int64_t t0 = monotonic_ms();
-    while (!exists(AUTO_STOP) && alive(game))
+    while (!exists(AUTO_STOP) && game_alive(game.pid))
     {
-        if (!live)
+        if (!live && !game_suspended(game.pid))
         {
             struct gtavi_mailbox mb;
             if (module_live(game, base, &mb) == 1)
@@ -537,7 +604,7 @@ static bool monitor(struct process game, uintptr_t base, int attempt, int max_at
             }
         }
         int rc = 0, hooked = 0;
-        if (!live && !finished && loader_result(game.pid, &rc, &hooked))
+        if (!live && !finished && !game_suspended(game.pid) && loader_result(game.pid, &rc, &hooked))
         {
             finished = true;
             log_line("pid=%d loader finished rc=%d hooked=%d (attempt %d/%d)\n", (int)game.pid, rc, hooked, attempt,
@@ -564,12 +631,12 @@ static bool monitor(struct process game, uintptr_t base, int attempt, int max_at
             else if (rc)
                 notify("gtavi-subs: start failed (see gtavi-subs-loader.log)");
         }
-        if (!live && !finished && monotonic_ms() - t0 > 600000)
+        if (!live && !finished && !game_suspended(game.pid) && monotonic_ms() - t0 > 600000)
         {
             finished = true;
             log_line("pid=%d no loader result after 10 min\n", (int)game.pid);
         }
-        for (int i = 0; i < 4 && !exists(AUTO_STOP) && alive(game); i++)
+        for (int i = 0; i < 4 && !exists(AUTO_STOP) && game_alive(game.pid); i++)
             sleep_ms(500);
     }
     if (!exists(AUTO_STOP))
@@ -613,6 +680,8 @@ static void run_session(struct process game)
                 if (!wait_live(game, 500))
                     return;
         }
+        if (!wait_unsuspended(game))
+            return;
         if (module_live(game, base, NULL) == 1)
         {
             log_line("pid=%d gtavi-subs already running; nothing sent\n", (int)game.pid);
@@ -688,6 +757,11 @@ int main(void)
 
     while (!exists(AUTO_STOP))
     {
+        if (last_handled_pid > 0 && game_alive(last_handled_pid))
+        {
+            sleep_ms(500);
+            continue;
+        }
         const pid_t pid = find_game();
         if (exists(NOAUTO))
         {
@@ -702,9 +776,9 @@ int main(void)
         {
             last_handled_pid = pid;
             const struct process game = {pid, process_start(pid)};
-            if (alive(game))
+            if (game_alive(game.pid))
                 run_session(game);
-            if (!alive(game))
+            if (!game_alive(game.pid))
                 last_handled_pid = 0;
         }
         sleep_ms(pid > 0 && pid == last_handled_pid ? 500 : 30);
